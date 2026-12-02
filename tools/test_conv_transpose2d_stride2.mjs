@@ -3,12 +3,11 @@
  * Browser WebGPU correctness harness for the optimized stride-2 deconv path.
  *
  * Usage:
- *   node tools/test_conv_transpose2d_stride2.mjs --port 5192
+ *   CHROME_PATH=/path/to/chrome-for-testing node tools/test_conv_transpose2d_stride2.mjs --port 5192
  */
 
 import puppeteer from 'puppeteer-core';
-
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+import { testingBrowserPath } from './photo_app_driver.mjs';
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -19,23 +18,15 @@ function parseArgs() {
 async function main() {
   const { port } = parseArgs();
   const browser = await puppeteer.launch({
-    executablePath: CHROME_PATH,
+    executablePath: testingBrowserPath(),
     headless: true,
-    args: [
-      '--enable-unsafe-webgpu',
-      '--enable-features=Vulkan',
-      '--disable-gpu-sandbox',
-      '--no-sandbox',
-      '--disable-gpu-shader-disk-cache',
-      '--window-size=900,700',
-    ],
+    args: ['--use-mock-keychain', '--password-store=basic'],
     defaultViewport: { width: 900, height: 700 },
   });
 
-  const page = await browser.newPage();
-  page.on('pageerror', err => console.error('PAGE ERROR:', err.message));
-
   try {
+    const page = await browser.newPage();
+    page.on('pageerror', err => console.error('PAGE ERROR:', err.message));
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle0', timeout: 30000 });
     const result = await page.evaluate(async () => {
       const gpu = await import('/src/lib/gpu.js');
@@ -94,11 +85,17 @@ async function main() {
       }
 
       const actual = await gpu.readBuffer(device, deconv.buffer, outC * outH * outW * 4);
+      if (actual.length !== expected.length) {
+        throw new Error(`stride2 deconv expected ${expected.length} values, got ${actual.length}`);
+      }
       let maxAbsErr = 0;
       let badIndex = -1;
       for (let i = 0; i < expected.length; i++) {
+        if (!Number.isFinite(actual[i])) {
+          throw new Error(`stride2 deconv non-finite output at index ${i}: ${actual[i]}`);
+        }
         const err = Math.abs(actual[i] - expected[i]);
-        if (!Number.isFinite(actual[i]) || err > maxAbsErr) {
+        if (err > maxAbsErr) {
           maxAbsErr = err;
           badIndex = i;
         }
